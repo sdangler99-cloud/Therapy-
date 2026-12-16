@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#080b16">
+<title>Quiet Fractal — Slow Visual Sequence</title>
+<style>
+  :root { color-scheme: dark; --panel: rgba(10,14,28,.82); --line: rgba(190,210,255,.18); }
+  * { box-sizing: border-box; }
+  html, body { margin:0; width:100%; height:100%; overflow:hidden; background:#080b16; color:#e8edff;
+    font: 15px system-ui,-apple-system,Segoe UI,sans-serif; }
+  canvas { position:fixed; inset:0; width:100%; height:100%; display:block; }
+  .controls { position:fixed; left:12px; right:12px; bottom:12px; max-width:560px; margin:auto;
+    padding:13px 15px; border:1px solid var(--line); border-radius:18px; background:var(--panel);
+    backdrop-filter:blur(12px); box-shadow:0 8px 35px #0008; }
+  .top { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px; }
+  .name { font-weight:650; letter-spacing:.03em; }
+  .hint { color:#aab6d6; font-size:12px; }
+  .buttons { display:flex; flex-wrap:wrap; gap:8px; }
+  button, select { color:#eef2ff; background:#202944; border:1px solid #536184; border-radius:12px;
+    padding:9px 12px; font:inherit; }
+  button:active { transform:scale(.98); }
+  button.primary { background:#33466e; border-color:#849acb; }
+  label { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:9px 0; color:#c8d2ee; font-size:13px; }
+  input[type=range] { width:56%; accent-color:#9db5ee; }
+  .row { display:flex; gap:10px; align-items:center; }
+  .row > * { flex:1; min-width:0; }
+  .hidden { display:none; }
+  #togglePanel { position:fixed; right:12px; top:12px; border-radius:999px; padding:8px 12px; }
+  #message { color:#aab6d6; font-size:11px; margin-top:8px; line-height:1.4; }
+  @media (max-height:560px) { .controls { padding:8px 12px; } label { margin:5px 0; } .hint { display:none; } }
+</style>
+</head>
+<body>
+<canvas id="scene" aria-label="Slowly moving symmetrical fractal pattern"></canvas>
+<button id="togglePanel" aria-label="Show or hide controls">Controls</button>
+<section class="controls" id="panel">
+  <div class="top">
+    <div><div class="name">QUIET FRACTAL</div><div class="hint">Slow symmetrical movement · gentle atmospheric audio · no flashing</div></div>
+    <button id="pause" class="primary">Pause</button>
+  </div>
+  <div class="row">
+    <button id="prev">← Previous</button>
+    <select id="style" aria-label="Fractal pattern">
+      <option value="bloom">Soft bloom</option>
+      <option value="spiral">Spiral petals</option>
+      <option value="tree">Branching tree</option>
+    </select>
+    <button id="next">Next →</button>
+  </div>
+  <label>Movement speed <input id="speed" type="range" min="0" max="30" value="7"></label>
+  <label>Pattern depth <input id="depth" type="range" min="2" max="6" value="4"></label>
+  <div class="row" style="margin-top:9px">
+    <button id="sound">Sound: Off</button>
+    <select id="soundscape" aria-label="Ambient sound">
+      <option value="atmosphere">Deep atmospheric drone</option>
+      <option value="water">Soft water-like ambience</option>
+      <option value="wind">Airy spacious ambience</option>
+    </select>
+  </div>
+  <label>Sound level <input id="volume" type="range" min="0" max="18" value="5"></label>
+  <label>Occasional soft pops <input id="pops" type="checkbox" checked></label>
+  <label>Pop frequency <input id="popRate" type="range" min="1" max="5" value="2"></label>
+  <div class="buttons">
+    <button id="session">Start 2-hour sequence</button>
+    <button id="still">Still image</button>
+    <button id="fullscreen">Full screen</button>
+    <button id="reset">Reset</button>
+  </div>
+  <div class="hint" id="sessionTime">Session not started · 120:00 remaining</div>
+  <div id="message">Audio is optional and starts only when you tap Sound. Keep volume low. If visuals or audio feel uncomfortable, stop them.</div>
+</section>
+<script>
+(() => {
+  const canvas = document.getElementById('scene');
+  const ctx = canvas.getContext('2d', {alpha:false});
+  const panel = document.getElementById('panel');
+  const speedInput = document.getElementById('speed');
+  const depthInput = document.getElementById('depth');
+  const styleInput = document.getElementById('style');
+  const pauseBtn = document.getElementById('pause');
+  let w=0,h=0,dpr=1, t=0, running=true, still=false, last=0, frame=0;
+  let angle=0, sessionStart=0, sessionElapsed=0, sessionActive=false, sessionDone=false;
+  let audioCtx=null, masterGain=null, soundNodes=[], soundOn=false, soundKind='atmosphere';
+  let popTimer=null, popPulse=0;
+  const SESSION_MS=2*60*60*1000;
+  const styles=['bloom','spiral','tree'];
+  const palettes=[
+    {bg:[7,10,22], a:[104,145,210], b:[165,135,205], c:[90,180,174]},
+    {bg:[9,12,24], a:[130,160,190], b:[190,150,135], c:[125,175,165]},
+    {bg:[8,13,22], a:[120,155,195], b:[165,170,210], c:[115,175,165]}
+  ];
+  function resize(){
+    dpr=Math.min(window.devicePixelRatio||1,1.5);
+    w=innerWidth; h=innerHeight;
+    canvas.width=Math.floor(w*dpr); canvas.height=Math.floor(h*dpr);
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+    draw();
+  }
+  function mix(a,b,x){return a+(b-a)*x;}
+  function color(p,alpha=1){return `rgba(${p[0]},${p[1]},${p[2]},${alpha})`;}
+  function line(x1,y1,x2,y2,width,col,alpha=1){
+    ctx.strokeStyle=color(col,alpha); ctx.lineWidth=width; ctx.lineCap='round';
+    ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke();
+  }
+  function branch(x,y,len,ang,level,max,phase,pal){
+    if(level>max || len<2.2) return;
+    const bend=Math.sin(phase+level*.55)*.035;
+    const a=ang+bend;
+    const x2=x+Math.cos(a)*len, y2=y+Math.sin(a)*len;
+    const col=level%2?pal.b:pal.a;
+    line(x,y,x2,y2,Math.max(.7,len*.045),col,.46+level*.055);
+    if(level<max){
+      const shrink=.70;
+      branch(x2,y2,len*shrink,a-.56,level+1,max,phase,pal);
+      branch(x2,y2,len*shrink,a+.56,level+1,max,phase,pal);
+      if(level<max-1) branch(x2,y2,len*.60,a,level+2,max,phase+1,pal);
+    }
+  }
+  function draw(){
+    const idx=styles.indexOf(styleInput.value);
+    const pal=palettes[Math.max(0,idx)];
+    ctx.fillStyle=color(pal.bg); ctx.fillRect(0,0,w,h);
+    const cx=w/2, cy=h*.43, min=Math.min(w,h);
+    const depth=Number(depthInput.value);
+    const motion=Number(speedInput.value)/1000;
+    const phase=t*motion;
+    const base=Math.min(min*.205,150);
+    ctx.save(); ctx.translate(cx,cy);
+    // Very subtle halo keeps the center visually anchored.
+    const halo=ctx.createRadialGradient(0,0,2,0,0,base*2.6);
+    halo.addColorStop(0,color(pal.a,.12)); halo.addColorStop(1,color(pal.bg,0));
+    ctx.fillStyle=halo; ctx.beginPath(); ctx.arc(0,0,base*2.6,0,Math.PI*2); ctx.fill();
+
+    if(styleInput.value==='tree'){
+      ctx.rotate(-Math.PI/2+Math.sin(phase*.5)*.035);
+      branch(0,base*.88,base*.78,0,0,depth,phase,pal);
+      ctx.save(); ctx.scale(-1,1); branch(0,base*.88,base*.78,0,0,depth,phase,pal); ctx.restore();
+    } else {
+      const arms=styleInput.value==='spiral'?8:12;
+      for(let i=0;i<arms;i++){
+        ctx.save();
+        const a=i*Math.PI*2/arms + (styleInput.value==='spiral'?phase*.14:Math.sin(phase*.35)*.025);
+        ctx.rotate(a);
+        if(styleInput.value==='bloom'){
+          branch(0,0,base,Math.PI/2,0,depth,phase,pal);
+        } else {
+          let x=0,y=0, r=base*.18;
+          for(let k=0;k<depth+3;k++){
+            const a2=phase*.10+k*.48;
+            const nx=Math.cos(a2)*r, ny=-r*.22-k*base*.025;
+            line(x,y,nx,ny,1.3,pal.b,.48);
+            ctx.beginPath(); ctx.fillStyle=color(k%2?pal.c:pal.a,.55);
+            ctx.arc(nx,ny,Math.max(1.2,base*.012*(1-k/(depth+5))),0,Math.PI*2); ctx.fill();
+            x=nx;y=ny;r*=.82;
+          }
+          branch(x,y,base*.48,Math.PI/2,0,depth,phase,pal);
+        }
+        ctx.restore();
+      }
+    }
+    // Gentle center geometry; fixed symmetry, no rapid pulsing.
+    ctx.beginPath(); ctx.arc(0,0,base*.075,0,Math.PI*2);
+    ctx.fillStyle=color(pal.c,.62); ctx.fill();
+    // A very soft expanding halo accompanies each optional sound pop.
+    if(popPulse>.002){
+      const pr=base*(.20+(1-popPulse)*.85);
+      ctx.beginPath(); ctx.arc(0,0,pr,0,Math.PI*2);
+      ctx.strokeStyle=color(pal.c,.11*popPulse); ctx.lineWidth=1.4; ctx.stroke();
+    }
+    ctx.restore();
+  }
+  function animate(now){
+    requestAnimationFrame(animate);
+    if(sessionActive){
+      sessionElapsed=Math.min(SESSION_MS, now-sessionStart);
+      const remaining=Math.max(0,SESSION_MS-sessionElapsed);
+      const mm=String(Math.floor(remaining/60000)).padStart(2,'0');
+      const ss=String(Math.floor((remaining%60000)/1000)).padStart(2,'0');
+      document.getElementById('sessionTime').textContent =
+        `Session ${Math.floor(sessionElapsed/60000)} min elapsed · ${mm}:${ss} remaining`;
+      // Slow, predictable visual chapter changes every 30 minutes.
+      const chapter=Math.min(3,Math.floor(sessionElapsed/(30*60*1000)));
+      const sequence=['bloom','spiral','tree','bloom'];
+      if(styleInput.dataset.auto==='yes' && styleInput.value!==sequence[chapter]){
+        styleInput.value=sequence[chapter]; draw();
+      }
+      if(sessionElapsed>=SESSION_MS){
+        sessionActive=false; sessionDone=true;
+        document.getElementById('session').textContent='Sequence complete';
+        stopSound();
+      }
+    }
+    if(!running || still) return;
+    if(now-last<45) return;
+    const dt=Math.min((now-last)/1000,.08); last=now;
+    t+=dt; frame++;
+    popPulse=Math.max(0,popPulse-dt*.85);
+    draw();
+  }
+  function setPaused(value){
+    running=!value; pauseBtn.textContent=running?'Pause':'Resume';
+    if(running){last=0; still=false;}
+  }
+  pauseBtn.addEventListener('click',()=>setPaused(running));
+  function stopSound(){
+    soundOn=false;
+    if(popTimer){clearTimeout(popTimer);popTimer=null;}
+    if(masterGain && audioCtx){
+      const g=masterGain; masterGain=null;
+      try { g.gain.setTargetAtTime(0,audioCtx.currentTime,.5); } catch(e){}
+      setTimeout(()=>{ try { soundNodes.forEach(n=>{try{n.stop?.();}catch(e){}}); }catch(e){} soundNodes=[]; },1600);
+    }
+    document.getElementById('sound').textContent='Sound: Off';
+  }
+  function schedulePop(){
+    if(!soundOn || !audioCtx || !masterGain) return;
+    if(document.getElementById('pops').checked){
+      const now=audioCtx.currentTime;
+      // Pair the sound with a subtle expanding halo in the visual field.
+      popPulse=1; draw();
+      const osc=audioCtx.createOscillator(), gain=audioCtx.createGain(), filter=audioCtx.createBiquadFilter();
+      osc.type='sine';
+      const f=380+Math.random()*420;
+      osc.frequency.setValueAtTime(f,now);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(100,f*.48),now+.075);
+      filter.type='lowpass'; filter.frequency.value=1400;
+      gain.gain.setValueAtTime(.0001,now);
+      gain.gain.exponentialRampToValueAtTime(.075,now+.012);
+      gain.gain.exponentialRampToValueAtTime(.0001,now+.12);
+      osc.connect(filter); filter.connect(gain); gain.connect(masterGain);
+      osc.start(now); osc.stop(now+.14);
+      soundNodes.push(osc);
+      if(soundNodes.length>30) soundNodes=soundNodes.slice(-20);
+    }
+    const rate=Number(document.getElementById('popRate').value);
+    const minDelay=[0,42,28,19,12,7][rate];
+    popTimer=setTimeout(schedulePop,(minDelay+Math.random()*minDelay*.8)*1000);
+  }
+  async function startSound(){
+    const AC=window.AudioContext||window.webkitAudioContext;
+    if(!AC){ document.getElementById('message').textContent='This browser does not support generated audio.'; return; }
+    if(!audioCtx) audioCtx=new AC();
+    await audioCtx.resume();
+    soundNodes=[];
+    masterGain=audioCtx.createGain();
+    masterGain.gain.value=Number(document.getElementById('volume').value)/100;
+    masterGain.connect(audioCtx.destination);
+    function drone(freq,gain,detune=0){
+      const o=audioCtx.createOscillator(), g=audioCtx.createGain(), filter=audioCtx.createBiquadFilter();
+      o.type='sine'; o.frequency.value=freq; o.detune.value=detune;
+      filter.type='lowpass'; filter.frequency.value=650;
+      g.gain.value=gain; o.connect(filter); filter.connect(g); g.connect(masterGain);
+      o.start(); soundNodes.push(o);
+    }
+    if(soundKind==='water'){
+      drone(82.4,.10); drone(123.5,.045,2); drone(164.8,.025,-3);
+    } else if(soundKind==='wind'){
+      drone(55,.09); drone(82.4,.045,4); drone(110,.025,-4);
+    } else {
+      drone(65.4,.105); drone(98,.045,3); drone(130.8,.022,-3);
+    }
+    soundOn=true; document.getElementById('sound').textContent='Sound: On';
+    schedulePop();
+  }
+  document.getElementById('sound').addEventListener('click',async()=>{
+    if(soundOn){stopSound();return;}
+    soundKind=document.getElementById('soundscape').value;
+    await startSound();
+  });
+  document.getElementById('soundscape').addEventListener('change',async()=>{
+    soundKind=document.getElementById('soundscape').value;
+    if(soundOn){stopSound(); await startSound();}
+  });
+  document.getElementById('volume').addEventListener('input',()=>{
+    if(masterGain && audioCtx) masterGain.gain.setTargetAtTime(Number(document.getElementById('volume').value)/100,audioCtx.currentTime,.2);
+  });
+  document.getElementById('session').addEventListener('click',()=>{
+    sessionElapsed=0; sessionStart=performance.now(); sessionActive=true; sessionDone=false;
+    styleInput.dataset.auto='yes'; styleInput.value='bloom';
+    document.getElementById('session').textContent='Restart 2-hour sequence';
+    setPaused(false); still=false; draw();
+  });
+  document.getElementById('still').addEventListener('click',()=>{
+    still=!still; document.getElementById('still').textContent=still?'Resume motion':'Still image';
+    if(still){running=true;pauseBtn.textContent='Pause';}
+  });
+  document.getElementById('fullscreen').addEventListener('click',async()=>{
+    try { if(!document.fullscreenElement) await document.documentElement.requestFullscreen(); else await document.exitFullscreen(); } catch(e){}
+  });
+  document.getElementById('togglePanel').addEventListener('click',()=>panel.classList.toggle('hidden'));
+  document.getElementById('reset').addEventListener('click',()=>{
+    speedInput.value=7; depthInput.value=4; styleInput.value='bloom'; t=0; still=false;
+    sessionActive=false; sessionElapsed=0; styleInput.dataset.auto='';
+    document.getElementById('session').textContent='Start 2-hour sequence';
+    document.getElementById('sessionTime').textContent='Session not started · 120:00 remaining';
+    stopSound();
+    document.getElementById('pops').checked=true; document.getElementById('popRate').value=2; popPulse=0;
+    document.getElementById('still').textContent='Still image'; setPaused(false); draw();
+  });
+  function changeStyle(dir){
+    let i=styles.indexOf(styleInput.value); styleInput.value=styles[(i+dir+styles.length)%styles.length]; draw();
+  }
+  document.getElementById('prev').addEventListener('click',()=>changeStyle(-1));
+  document.getElementById('next').addEventListener('click',()=>changeStyle(1));
+  [speedInput,depthInput,styleInput].forEach(el=>el.addEventListener('input',draw));
+  document.addEventListener('visibilitychange',()=>{if(document.hidden){running=false;pauseBtn.textContent='Resume';}});
+  window.addEventListener('resize',resize);
+  resize(); requestAnimationFrame(animate);
+})();
+</script>
+</body>
+</html>
